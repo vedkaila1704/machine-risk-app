@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Machine risk</title>
+<style>
+body{font:16px system-ui,sans-serif;max-width:900px;margin:auto;padding:16px;background:#f3f5f6;color:#17242b}
+section{background:#fff;border:1px solid #cdd6da;border-radius:6px;padding:16px;margin-bottom:16px;overflow-x:auto}
+h2{margin-top:0;font-size:1.15rem}
+input,select,button{font:inherit;padding:6px 8px;margin:4px}
+button{cursor:pointer}
+table{border-collapse:collapse;width:100%}
+th,td{border-bottom:1px solid #dde3e6;padding:6px;text-align:left}
+.Low{color:#176b37}.Medium{color:#8a5a00}.High{color:#b3261e}
+#msg{position:sticky;top:0;background:#fff3cd;padding:8px}
+#msg:empty{display:none}
+</style>
+<h1>Machine risk monitor</h1>
+<div id="msg" role="alert"></div>
+<section>
+  <h2>Fields</h2>
+  <table id="fields"></table>
+  <form id="fieldForm">
+    <input name="name" placeholder="Field name" required>
+    <select name="type"><option value="text">Text</option><option value="number">Number</option><option value="dropdown">Dropdown</option></select>
+    <input name="options" placeholder="Options, comma separated">
+    <label><input type="checkbox" name="required"> Required</label>
+    <button>Add field</button>
+  </form>
+</section>
+<section>
+  <h2 id="formTitle">Add machine</h2>
+  <form id="machineForm"></form>
+</section>
+<section>
+  <h2>Machines and risk</h2>
+  <table id="machines"></table>
+</section>
+<script>
+const $ = id => document.getElementById(id);
+let fields = [], editing = null;
+
+function el(tag, text, props = {}) {
+  const e = document.createElement(tag);
+  e.textContent = text;
+  return Object.assign(e, props);
+}
+function row(cells, tag = "td") {
+  const tr = el("tr", "");
+  for (const c of cells) {
+    const td = el(tag, "");
+    td.append(...[].concat(c));
+    tr.append(td);
+  }
+  return tr;
+}
+async function api(url, method = "GET", data) {
+  const res = await fetch(url, {method, headers: {"Content-Type": "application/json"},
+    body: data && JSON.stringify(data)});
+  const out = await res.json();
+  $("msg").textContent = out.error || "";
+  if (!res.ok) throw new Error(out.error);
+  return out;
+}
+function buildForm(values = {}) {
+  const form = $("machineForm");
+  form.replaceChildren();
+  for (const f of fields) {
+    const label = el("label", f.name + (f.required ? " * " : " "));
+    const input = document.createElement(f.type === "dropdown" ? "select" : "input");
+    if (f.type === "dropdown")
+      for (const o of ["", ...f.options]) input.append(el("option", o || "Choose", {value: o}));
+    else input.type = f.type;
+    if (f.type === "number") input.step = "any";
+    Object.assign(input, {name: f.id, required: f.required, value: values[f.id] ?? ""});
+    label.append(input);
+    form.append(label, el("br", ""));
+  }
+  form.append(el("button", "Save machine"));
+  if (editing) form.append(el("button", "Cancel", {type: "button", onclick: () => { editing = null; load(); }}));
+  $("formTitle").textContent = editing ? "Edit machine " + editing : "Add machine";
+}
+async function load() {
+  fields = await api("/api/fields");
+  const machines = await api("/api/machines");
+  $("fields").replaceChildren(row(["Name", "Type", "Required", "Options", ""], "th"),
+    ...fields.map(f => row([f.name, f.type, f.required ? "Yes" : "No", f.options.join(", "),
+      el("button", "Delete", {onclick: async () => {
+        if (!confirm("Delete field " + f.name + "?")) return;
+        await api("/api/fields/" + f.id, "DELETE"); load();
+      }})])));
+  buildForm(editing ? machines.find(m => m.id === editing)?.data : {});
+  $("machines").replaceChildren(row(["ID", ...fields.map(f => f.name), "Risk", "Actions"], "th"),
+    ...machines.map(m => {
+      const risk = el("strong", "");
+      return row([String(m.id), ...fields.map(f => String(m.data[f.id] ?? "")), risk, [
+        el("button", "Predict", {onclick: async () => {
+          const r = await api(`/api/machines/${m.id}/predict`, "POST");
+          risk.textContent = risk.className = r.risk;
+        }}),
+        el("button", "Edit", {onclick: () => { editing = m.id; buildForm(m.data); $("machineForm").scrollIntoView(); }}),
+        el("button", "Delete", {onclick: async () => {
+          if (!confirm("Delete machine " + m.id + "?")) return;
+          await api("/api/machines/" + m.id, "DELETE");
+          if (editing === m.id) editing = null;
+          load();
+        }})]]);
+    }));
+}
+$("fieldForm").onsubmit = async e => {
+  e.preventDefault();
+  const d = Object.fromEntries(new FormData(e.target));
+  await api("/api/fields", "POST", d);
+  e.target.reset(); load();
+};
+$("machineForm").onsubmit = async e => {
+  e.preventDefault();
+  const d = Object.fromEntries(new FormData(e.target));
+  await api("/api/machines" + (editing ? "/" + editing : ""), editing ? "PUT" : "POST", d);
+  editing = null; load();
+};
+load();
+</script>
+</html>
